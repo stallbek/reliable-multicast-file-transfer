@@ -1,0 +1,29 @@
+# Object files and build output
+*.o
+*.obj
+*.a
+*.so
+*.out
+*.exe
+build/
+bin/
+obj/
+
+# CMake (if the project uses it)
+CMakeFiles/
+CMakeCache.txt
+cmake-build-*/
+
+# Debug files
+*.dSYM/
+core
+vgcore.*
+
+# IDE files
+.vscode/
+.idea/
+
+# OS junk
+.DS_Store
+Thumbs.db
+*.csv
