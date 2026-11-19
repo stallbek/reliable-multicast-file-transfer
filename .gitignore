@@ -1,5 +1,6 @@
 # Object files and build output
 *.o
+/pa4
 *.obj
 *.a
 *.so
