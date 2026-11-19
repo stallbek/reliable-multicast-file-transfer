@@ -26,4 +26,3 @@ vgcore.*
 # OS junk
 .DS_Store
 Thumbs.db
-*.csv
