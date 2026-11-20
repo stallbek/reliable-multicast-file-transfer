@@ -1,12 +1,35 @@
 # PA4 Multicast File Sharing
 
-## Project layout
+PA4 is a Java 17 project for reliably distributing files to multiple receivers over IPv4 multicast. The current version includes the translated multicast transport and sender input validation.
 
-- `src/` contains the Java sources
-- `original_c_code/` contains the C starter for reference
-- `share/` contains sample files for transfers
+## Prerequisites
 
-Run `make` with JDK 17 from the repository root to compile the sources into `build/`. To try the sender's input validation, run `java -cp build Sender share/descr.txt`.
+- **JDK 17** and **Make** to build the Java sources.
+- **Git LFS** to download the CSV datasets in `share/`.
+- **C toolchain** (optional) to compile the reference C source.
+
+## Project Structure
+
+- [`src/`](src/) contains `Sender.java` and `MulticastTransport.java`.
+- [`original_c_code/`](original_c_code/) contains the reference C starter.
+- [`share/`](share/) contains sample transfer files and [`descr.txt`](share/descr.txt).
+- [`Makefile`](Makefile) compiles the Java sources into `build/`.
+
+## Build & Run
+
+From the repository root, compile with JDK 17.
+
+```bash
+make
+```
+
+Run the sender's input validation on the sample text and binary files.
+
+```bash
+java -cp build Sender -c 1024 share/descr.txt share/illustration.jpeg
+```
+
+The chunk size defaults to 1024 bytes. The sender currently prints the validated inputs. Multicast transfer and the receiver command are upcoming milestones.
 
 ## C starter and Java transport
 
