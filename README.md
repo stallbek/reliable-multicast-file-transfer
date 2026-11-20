@@ -1,12 +1,11 @@
 # PA4 Multicast File Sharing
 
-PA4 is a Java 17 project for reliably distributing files to multiple receivers over IPv4 multicast. The current version includes the translated multicast transport and sender input validation.
+PA4 is a Java project for reliably distributing files to multiple receivers over IPv4 multicast.
 
 ## Prerequisites
 
 - **JDK 17** and **Make** to build the Java sources.
 - **Git LFS** to download the CSV datasets in `share/`.
-- **C toolchain** (optional) to compile the reference C source.
 
 ## Project Structure
 
@@ -30,6 +29,8 @@ java -cp build Sender -c 1024 share/descr.txt share/illustration.jpeg
 ```
 
 The chunk size defaults to 1024 bytes. The sender currently prints the validated inputs. Multicast transfer and the receiver command are upcoming milestones.
+
+## Additional Notes
 
 ## C starter and Java transport
 
