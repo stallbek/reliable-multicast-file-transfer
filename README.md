@@ -9,7 +9,7 @@ PA4 is a Java project for reliably distributing files to multiple receivers over
 
 ## Project Structure
 
-- [`src/`](src/) contains `Sender.java` and `MulticastTransport.java`.
+- [`src/`](src/) contains `Sender.java`, `SourceFile.java`, and `MulticastTransport.java`.
 - [`original_c_code/`](original_c_code/) contains the reference C starter.
 - [`share/`](share/) contains sample transfer files and [`descr.txt`](share/descr.txt).
 - [`Makefile`](Makefile) compiles the Java sources into `build/`.
@@ -22,13 +22,13 @@ From the repository root, compile with JDK 17.
 make
 ```
 
-Run the sender's input validation on the sample text and binary files.
+Run the sender on the sample text and binary files to see their metadata and CRC32 values.
 
 ```bash
 java -cp build Sender -c 1024 share/descr.txt share/illustration.jpeg
 ```
 
-The chunk size defaults to 1024 bytes. The sender currently prints the validated inputs. Multicast transfer and the receiver command are upcoming milestones.
+The chunk size defaults to 1024 bytes. The sender currently reports each file's ID, size, chunk count, and CRC32. Multicast transfer and the receiver command are upcoming milestones.
 
 ## Additional Notes
 

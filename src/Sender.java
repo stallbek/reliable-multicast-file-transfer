@@ -1,3 +1,5 @@
+import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -8,6 +10,7 @@ import java.util.Set;
 public final class Sender {
     private static final int DEFAULT_CHUNK_SIZE = 1024;
     private static final int MAX_UDP_PAYLOAD_BYTES = 65_507;
+    private static final int FILE_SCAN_BUFFER_BYTES = 64 * 1024;
 
     // Version, type, session UUID, four data fields and the repair flag
     private static final int DATA_HEADER_BYTES = 2 + 2 * Long.BYTES + 4 * Integer.BYTES + 1;
@@ -20,11 +23,15 @@ public final class Sender {
         try {
             Options options = parseArguments(args);
             validateFiles(options.files());
-            printInputs(options);
+            List<SourceFile> files = inspectFiles(options);
+            printInputs(options, files);
         } catch (IllegalArgumentException error) {
             System.err.println(error.getMessage());
             System.err.println(USAGE);
             System.exit(2);
+        } catch (IOException error) {
+            System.err.println(error.getMessage());
+            System.exit(1);
         }
     }
 
@@ -103,13 +110,24 @@ public final class Sender {
         }
     }
 
-    private static void printInputs(Options options) {
-        System.out.printf("Validated %d file(s), chunk size %d bytes%n", options.files().size(), options.chunkSize());
+    private static List<SourceFile> inspectFiles(Options options) throws IOException {
+        List<SourceFile> files = new ArrayList<>(options.files().size());
+        ByteBuffer buffer = ByteBuffer.allocate(FILE_SCAN_BUFFER_BYTES);
+        for (Path path : options.files()) {
+            int fileId = files.size();
+            files.add(SourceFile.inspect(fileId, path, options.chunkSize(), buffer));
+        }
+        return files;
+    }
+
+    private static void printInputs(Options options, List<SourceFile> files) {
+        System.out.printf("Validated %d file(s), chunk size %d bytes%n", files.size(), options.chunkSize());
         if (options.interfaceName() != null) {
             System.out.println("Requested interface: " + options.interfaceName());
         }
-        for (Path file : options.files()) {
-            System.out.println("  " + file);
+        for (SourceFile file : files) {
+            System.out.printf("  %s (ID %d): %d bytes, %d chunk(s), CRC32 %08x%n",
+                    file.path(), file.id(), file.size(), file.totalChunks(), file.crc32());
         }
     }
 }
