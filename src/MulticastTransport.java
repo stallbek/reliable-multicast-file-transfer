@@ -48,6 +48,7 @@ final class MulticastTransport implements Closeable {
             throw new IllegalArgumentException("Expected an IPv4 multicast address: " + groupAddress);
         }
 
+        // The destination is where we send and the local address is where a receiver binds
         InetSocketAddress destination = new InetSocketAddress(group, sendPort);
         InetSocketAddress localAddress = new InetSocketAddress("0.0.0.0", receivePort);
         NetworkInterface network = selectInterface(interfaceName);
@@ -64,6 +65,8 @@ final class MulticastTransport implements Closeable {
 
                 // Send multicast on the same adapter used to join the group
                 channel.setOption(StandardSocketOptions.IP_MULTICAST_IF, network);
+
+                // Let receivers on this machine hear the sender too
                 channel.setOption(StandardSocketOptions.IP_MULTICAST_LOOP, true);
 
                 // A selector needs a nonblocking channel so it can check for data without reading it
@@ -115,6 +118,7 @@ final class MulticastTransport implements Closeable {
 
     void setupReceive() throws IOException {
         try {
+            // Bind the UDP port first and then subscribe to the multicast group
             channel.bind(localAddress);
             channel.join(destination.getAddress(), network);
         } catch (IOException | RuntimeException failure) {
@@ -140,6 +144,7 @@ final class MulticastTransport implements Closeable {
             }
             return sent;
         } finally {
+            // Keep the caller's buffer ready to send again if needed
             packet.position(start);
         }
     }
