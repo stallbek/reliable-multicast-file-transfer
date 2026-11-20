@@ -1,19 +1,15 @@
-CC      = gcc
-CFLAGS  = -Wall -Wextra -g
-TARGET  = pa4
+JAVAC ?= javac
+BUILD = build
+SOURCES = $(wildcard *.java)
 
-SRCS = $(wildcard *.c)
-OBJS = $(SRCS:.c=.o)
+all: $(BUILD)/.compiled
 
-all: $(TARGET)
-
-$(TARGET): $(OBJS)
-	$(CC) $(CFLAGS) -o $@ $^
-
-%.o: %.c multicast.h
-	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/.compiled: $(SOURCES) Makefile
+	mkdir -p $(BUILD)
+	$(JAVAC) --release 17 -d $(BUILD) $(SOURCES)
+	touch $@
 
 clean:
-	rm -f $(TARGET) *.o
+	rm -rf $(BUILD)
 
 .PHONY: all clean
