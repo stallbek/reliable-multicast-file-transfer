@@ -1,6 +1,6 @@
 JAVAC ?= javac
 BUILD = build
-SOURCES = $(wildcard *.java)
+SOURCES = $(wildcard src/*.java)
 
 all: $(BUILD)/.compiled
 

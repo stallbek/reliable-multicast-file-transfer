@@ -1,5 +1,13 @@
 # PA4 Multicast File Sharing
 
+## Project layout
+
+- `src/` contains the Java sources
+- `original_c_code/` contains the C starter for reference
+- `share/` contains sample files for transfers
+
+Run `make` with JDK 17 from the repository root to compile the sources into `build/`. To try the sender's input validation, run `java -cp build Sender share/descr.txt`.
+
 ## C starter and Java transport
 
 Both versions use a one-second readiness check before reading a packet.
