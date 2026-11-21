@@ -66,10 +66,7 @@ final class InitialTransfer {
             sendFileChunks(file);
         }
         announce(true);
-        double seconds = Math.max(1, System.nanoTime() - startedAt) / (double) NANOS_PER_SECOND;
-        System.out.printf(Locale.ROOT,
-                "Initial pass sent %d original chunks (%d payload bytes) and %d control packets in %.3f s (%.1f chunks/s)%n",
-                originalChunks, originalPayloadBytes, controlPackets, seconds, originalChunks / seconds);
+        printInitialStats(System.nanoTime() - startedAt);
     }
 
     void serveRequests() throws IOException, InterruptedException {
@@ -78,8 +75,7 @@ final class InitialTransfer {
             if (System.nanoTime() - nextAnnouncement >= 0) {
                 announce(true);
                 if (repairChunks != reportedRepairs) {
-                    System.out.printf(Locale.ROOT, "Repair totals are %d chunks (%d payload bytes), %d control packets so far%n",
-                            repairChunks, repairPayloadBytes, controlPackets);
+                    printRepairStats();
                     reportedRepairs = repairChunks;
                 }
                 continue;
@@ -89,6 +85,29 @@ final class InitialTransfer {
                 sendRepairBurst();
             }
         }
+    }
+
+    private void printInitialStats(long elapsedNanos) {
+        double seconds = Math.max(1, elapsedNanos) / (double) NANOS_PER_SECOND;
+        System.out.printf(Locale.ROOT, """
+
+                Initial pass statistics
+                  Original chunks   %,d
+                  Payload bytes     %,d
+                  Control packets   %,d
+                  Elapsed time      %.3f s
+                  Throughput        %,.1f chunks/s
+                """, originalChunks, originalPayloadBytes, controlPackets, seconds, originalChunks / seconds);
+    }
+
+    private void printRepairStats() {
+        System.out.printf(Locale.ROOT, """
+
+                Repair statistics (cumulative)
+                  Repair chunks     %,d
+                  Payload bytes     %,d
+                  Control packets   %,d (session total)
+                """, repairChunks, repairPayloadBytes, controlPackets);
     }
 
     private long requestTimeoutMillis() {
