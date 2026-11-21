@@ -16,7 +16,7 @@ record SourceFile(int id, Path path, long size, int chunkSize, int totalChunks, 
     }
 
     private static int countChunks(Path path, long size, int chunkSize) {
-        long chunks = size == 0 ? 0 : 1 + (size - 1) / chunkSize;
+        long chunks = Packets.chunkCount(size, chunkSize);
         if (chunks > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("Increase the chunk size for " + path + " to fit its chunk count");
         }

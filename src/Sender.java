@@ -9,12 +9,7 @@ import java.util.Set;
 
 public final class Sender {
     private static final int DEFAULT_CHUNK_SIZE = 1024;
-    private static final int MAX_UDP_PAYLOAD_BYTES = 65_507;
     private static final int FILE_SCAN_BUFFER_BYTES = 64 * 1024;
-
-    // Version, type, session UUID, four data fields and the repair flag
-    private static final int DATA_HEADER_BYTES = 2 + 2 * Long.BYTES + 4 * Integer.BYTES + 1;
-    private static final int MAX_CHUNK_SIZE = MAX_UDP_PAYLOAD_BYTES - DATA_HEADER_BYTES;
     private static final String USAGE = "Usage: java -cp build Sender [-c bytes] [--interface name] [--] file...";
 
     private record Options(int chunkSize, String interfaceName, List<Path> files) {}
@@ -81,7 +76,7 @@ public final class Sender {
         } catch (NumberFormatException error) {
             throw invalidChunkSize(value);
         }
-        if (chunkSize < 1 || chunkSize > MAX_CHUNK_SIZE) {
+        if (chunkSize < 1 || chunkSize > Packets.MAX_CHUNK_SIZE) {
             throw invalidChunkSize(value);
         }
         return chunkSize;
@@ -89,7 +84,7 @@ public final class Sender {
 
     private static IllegalArgumentException invalidChunkSize(String value) {
         return new IllegalArgumentException(
-                "Chunk size must be between 1 and " + MAX_CHUNK_SIZE + " bytes: " + value);
+                "Chunk size must be between 1 and " + Packets.MAX_CHUNK_SIZE + " bytes: " + value);
     }
 
     private static void validateFiles(List<Path> files) {
