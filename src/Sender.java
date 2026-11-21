@@ -136,11 +136,13 @@ public final class Sender {
         UUID sessionId = UUID.randomUUID();
         try (MulticastTransport transport = MulticastTransport.open(
                 MULTICAST_GROUP, MULTICAST_PORT, 0, options.interfaceName())) {
-            InitialTransfer transfer = new InitialTransfer(files, options.chunkSize(), sessionId, transport::send);
+            transport.bindUnicast();
+            InitialTransfer transfer = new InitialTransfer(
+                    files, options.chunkSize(), sessionId, transport::send, transport::pollReceive);
             System.out.printf("Sending session %s to %s:%d%n", sessionId, MULTICAST_GROUP, MULTICAST_PORT);
             transfer.sendFiles();
-            System.out.println("Initial pass complete. Announcing the session until stopped.");
-            transfer.keepAnnouncing();
+            System.out.println("Initial pass complete. Serving file info requests until stopped.");
+            transfer.serveRequests();
         }
     }
 }

@@ -119,12 +119,17 @@ final class MulticastTransport implements Closeable {
     void setupReceive() throws IOException {
         try {
             // Bind the UDP port first and then subscribe to the multicast group
-            channel.bind(localAddress);
+            bindUnicast();
             channel.join(destination.getAddress(), network);
         } catch (IOException | RuntimeException failure) {
             closeAfterFailure(this, failure);
             throw failure;
         }
+    }
+
+    // Bind a request port without joining the multicast group
+    void bindUnicast() throws IOException {
+        channel.bind(localAddress);
     }
 
     int send(ByteBuffer packet) throws IOException {
@@ -156,15 +161,26 @@ final class MulticastTransport implements Closeable {
 
     // Read one packet, waiting if the socket has no data yet
     SocketAddress receive(ByteBuffer buffer) throws IOException {
+        SocketAddress source = readDatagram(buffer);
+        while (source == null) {
+            waitFor(SelectionKey.OP_READ, 0);
+            source = readDatagram(buffer);
+        }
+        return source;
+    }
+
+    // Use zero to check the socket without waiting
+    SocketAddress pollReceive(ByteBuffer buffer, long timeoutMillis) throws IOException {
+        if (timeoutMillis > 0 && !waitFor(SelectionKey.OP_READ, timeoutMillis)) {
+            return null;
+        }
+        return readDatagram(buffer);
+    }
+
+    private SocketAddress readDatagram(ByteBuffer buffer) throws IOException {
         // Use enough space for a whole packet since UDP discards any bytes that do not fit
         buffer.clear();
         SocketAddress source = channel.receive(buffer);
-        while (source == null) {
-            waitFor(SelectionKey.OP_READ, 0);
-            source = channel.receive(buffer);
-        }
-
-        // The buffer now exposes only the received bytes
         buffer.flip();
         return source;
     }

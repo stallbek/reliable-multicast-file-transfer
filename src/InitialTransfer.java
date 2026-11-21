@@ -1,4 +1,5 @@
 import java.io.IOException;
+import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.util.List;
@@ -19,10 +20,17 @@ final class InitialTransfer {
         void send(ByteBuffer packet) throws IOException;
     }
 
+    @FunctionalInterface
+    interface PacketSource {
+        SocketAddress receive(ByteBuffer packet, long timeoutMillis) throws IOException;
+    }
+
     private final List<SourceFile> files;
     private final UUID sessionId;
     private final PacketSink sink;
+    private final PacketSource source;
     private final ByteBuffer datagram = ByteBuffer.allocateDirect(Packets.MAX_DATAGRAM_BYTES);
+    private final ByteBuffer request = ByteBuffer.allocateDirect(Packets.MAX_DATAGRAM_BYTES);
     private final ByteBuffer payload;
     private final CRC32 checksum = new CRC32();
 
@@ -30,10 +38,11 @@ final class InitialTransfer {
     private long burstStartedAt;
     private int burstBytes;
 
-    InitialTransfer(List<SourceFile> files, int chunkSize, UUID sessionId, PacketSink sink) {
+    InitialTransfer(List<SourceFile> files, int chunkSize, UUID sessionId, PacketSink sink, PacketSource source) {
         this.files = files;
         this.sessionId = sessionId;
         this.sink = sink;
+        this.source = source;
         this.payload = ByteBuffer.allocateDirect(chunkSize);
     }
 
@@ -42,15 +51,29 @@ final class InitialTransfer {
         for (SourceFile file : files) {
             announceDuringTransferIfDue();
             sendFileInfo(file);
+            handleRequest(0);
             sendFileChunks(file);
         }
         announce(true);
     }
 
-    void keepAnnouncing() throws IOException, InterruptedException {
-        while (true) {
-            waitUntil(nextAnnouncement);
-            announce(true);
+    void serveRequests() throws IOException {
+        while (!Thread.currentThread().isInterrupted()) {
+            long remaining = nextAnnouncement - System.nanoTime();
+            if (remaining <= 0) {
+                announce(true);
+            } else {
+                long timeoutMillis = Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining));
+                handleRequest(timeoutMillis);
+            }
+        }
+    }
+
+    private void handleRequest(long timeoutMillis) throws IOException {
+        if (source.receive(request, timeoutMillis) != null
+                && Packets.decode(request) instanceof Packets.RequestFileInfo info
+                && sessionId.equals(info.sessionId()) && info.fileId() < files.size()) {
+            sendFileInfo(files.get(info.fileId()));
         }
     }
 
@@ -97,6 +120,8 @@ final class InitialTransfer {
             long burstNanos = burstBytes * NANOS_PER_SECOND / DATA_BYTES_PER_SECOND;
             waitUntil(burstStartedAt + burstNanos);
             burstBytes = 0;
+            // Check requests between bursts so the initial pass keeps moving
+            handleRequest(0);
         }
     }
 
