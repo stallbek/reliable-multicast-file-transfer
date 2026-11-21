@@ -141,7 +141,7 @@ public final class Sender {
                     files, options.chunkSize(), sessionId, transport::send, transport::pollReceive);
             System.out.printf("Sending session %s to %s:%d%n", sessionId, MULTICAST_GROUP, MULTICAST_PORT);
             transfer.sendFiles();
-            System.out.println("Initial pass complete. Serving file info requests until stopped.");
+            System.out.println("Initial pass complete. Serving requests until stopped.");
             transfer.serveRequests();
         }
     }

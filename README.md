@@ -28,7 +28,7 @@ Multicast the sample text and binary files.
 java -cp build Sender -c 1024 share/descr.txt share/illustration.jpeg
 ```
 
-The chunk size defaults to 1024 bytes. The sender prints the file metadata and CRC32 values, then sends one pass to `239.0.0.1:5000`. It announces the session and answers file info requests during and after the first pass. Receivers send requests to the source address and UDP port of a sender packet. Press Ctrl+C to stop the sender. Pass `--interface <name>` to choose the network adapter. Chunk repairs and the receiver command are upcoming milestones.
+The chunk size defaults to 1024 bytes. The sender prints the file metadata and CRC32 values, then sends one pass to `239.0.0.1:5000`. It announces the session and answers file info requests during and after the first pass. When the first pass ends, it multicasts any requested chunks with the repair flag set. Receivers send requests to the source address and UDP port of a sender packet. Press Ctrl+C to stop the sender. Pass `--interface <name>` to choose the network adapter.
 
 ## Additional Notes
 

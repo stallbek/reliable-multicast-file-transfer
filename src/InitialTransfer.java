@@ -14,6 +14,8 @@ final class InitialTransfer {
     private static final long DATA_BYTES_PER_SECOND = 4L * 1024 * 1024;
     private static final int MIN_DATA_CHARGE = 1024;
     private static final int DATA_BURST_BYTES = 16 * 1024;
+    private static final int MAX_REQUESTS_PER_BATCH = 32;
+    private static final long REPAIR_COLLECTION_NANOS = TimeUnit.MILLISECONDS.toNanos(20);
 
     @FunctionalInterface
     interface PacketSink {
@@ -33,8 +35,10 @@ final class InitialTransfer {
     private final ByteBuffer request = ByteBuffer.allocateDirect(Packets.MAX_DATAGRAM_BYTES);
     private final ByteBuffer payload;
     private final CRC32 checksum = new CRC32();
+    private final PendingRepairs repairs = new PendingRepairs();
 
     private long nextAnnouncement;
+    private long repairReadyAt;
     private long burstStartedAt;
     private int burstBytes;
 
@@ -51,30 +55,80 @@ final class InitialTransfer {
         for (SourceFile file : files) {
             announceDuringTransferIfDue();
             sendFileInfo(file);
-            handleRequest(0);
+            handleRequest(0, false);
             sendFileChunks(file);
         }
         announce(true);
     }
 
-    void serveRequests() throws IOException {
+    void serveRequests() throws IOException, InterruptedException {
         while (!Thread.currentThread().isInterrupted()) {
-            long remaining = nextAnnouncement - System.nanoTime();
-            if (remaining <= 0) {
+            if (System.nanoTime() - nextAnnouncement >= 0) {
                 announce(true);
-            } else {
-                long timeoutMillis = Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining));
-                handleRequest(timeoutMillis);
+                continue;
+            }
+            collectRequests(requestTimeoutMillis());
+            if (!repairs.isEmpty() && System.nanoTime() - repairReadyAt >= 0) {
+                sendRepairBurst();
             }
         }
     }
 
-    private void handleRequest(long timeoutMillis) throws IOException {
-        if (source.receive(request, timeoutMillis) != null
-                && Packets.decode(request) instanceof Packets.RequestFileInfo info
-                && sessionId.equals(info.sessionId()) && info.fileId() < files.size()) {
-            sendFileInfo(files.get(info.fileId()));
+    private long requestTimeoutMillis() {
+        long now = System.nanoTime();
+        long remaining = nextAnnouncement - now;
+        if (!repairs.isEmpty()) {
+            remaining = Math.min(remaining, repairReadyAt - now);
         }
+        return remaining <= 0 ? 0 : Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining));
+    }
+
+    private void collectRequests(long timeoutMillis) throws IOException {
+        for (int count = 0; count < MAX_REQUESTS_PER_BATCH; count++) {
+            if (!handleRequest(timeoutMillis, true)) {
+                return;
+            }
+            timeoutMillis = 0;
+        }
+    }
+
+    private boolean handleRequest(long timeoutMillis, boolean allowRepairs) throws IOException {
+        if (source.receive(request, timeoutMillis) == null) {
+            return false;
+        }
+        Packets.Packet packet = Packets.decode(request);
+        if (packet == null || !sessionId.equals(packet.sessionId())) {
+            return true;
+        }
+        if (packet instanceof Packets.RequestFileInfo info && info.fileId() < files.size()) {
+            sendFileInfo(files.get(info.fileId()));
+        } else if (allowRepairs && packet instanceof Packets.RequestRepair repair
+                && repair.fileId() < files.size() && repair.end() <= files.get(repair.fileId()).totalChunks()) {
+            queueRepair(repair);
+        }
+        return true;
+    }
+
+    private void queueRepair(Packets.RequestRepair repair) {
+        if (repairs.isEmpty()) {
+            // Let requests from different receivers overlap before sending a repair
+            repairReadyAt = System.nanoTime() + REPAIR_COLLECTION_NANOS;
+        }
+        repairs.add(repair.fileId(), repair.start(), repair.end());
+    }
+
+    private void sendRepairBurst() throws IOException, InterruptedException {
+        int fileId = repairs.nextFile();
+        SourceFile file = files.get(fileId);
+        try (FileChannel channel = FileChannel.open(file.path())) {
+            int sequence;
+            while ((sequence = repairs.takeChunk(fileId)) != -1) {
+                if (sendChunk(file, channel, sequence, true)) {
+                    break;
+                }
+            }
+        }
+        repairs.rotate(fileId);
     }
 
     private void sendFileInfo(SourceFile file) throws IOException {
@@ -88,12 +142,20 @@ final class InitialTransfer {
         try (FileChannel channel = FileChannel.open(file.path())) {
             for (int sequence = 0; sequence < file.totalChunks(); sequence++) {
                 announceDuringTransferIfDue();
-                long crc32 = file.readChunk(channel, sequence, payload, checksum);
-                Packets.encode(datagram, new Packets.Data(sessionId, file.id(), sequence,
-                        file.totalChunks(), crc32, false, payload));
-                sendPacedData();
+                if (sendChunk(file, channel, sequence, false)) {
+                    // Check requests between bursts so the initial pass keeps moving
+                    handleRequest(0, false);
+                }
             }
         }
+    }
+
+    private boolean sendChunk(SourceFile file, FileChannel channel, int sequence, boolean repair)
+            throws IOException, InterruptedException {
+        long crc32 = file.readChunk(channel, sequence, payload, checksum);
+        Packets.encode(datagram, new Packets.Data(sessionId, file.id(), sequence,
+                file.totalChunks(), crc32, repair, payload));
+        return sendPacedData();
     }
 
     private void announceDuringTransferIfDue() throws IOException {
@@ -108,7 +170,8 @@ final class InitialTransfer {
         nextAnnouncement = System.nanoTime() + ANNOUNCE_INTERVAL_NANOS;
     }
 
-    private void sendPacedData() throws IOException, InterruptedException {
+    // Return true when a full burst has been sent and paced
+    private boolean sendPacedData() throws IOException, InterruptedException {
         if (burstBytes == 0) {
             burstStartedAt = System.nanoTime();
         }
@@ -116,13 +179,13 @@ final class InitialTransfer {
         // Charge tiny datagrams at least 1 KiB to limit the packet rate
         burstBytes += Math.max(MIN_DATA_CHARGE, datagram.remaining());
         sink.send(datagram);
-        if (burstBytes >= DATA_BURST_BYTES) {
-            long burstNanos = burstBytes * NANOS_PER_SECOND / DATA_BYTES_PER_SECOND;
-            waitUntil(burstStartedAt + burstNanos);
-            burstBytes = 0;
-            // Check requests between bursts so the initial pass keeps moving
-            handleRequest(0);
+        if (burstBytes < DATA_BURST_BYTES) {
+            return false;
         }
+        long burstNanos = burstBytes * NANOS_PER_SECOND / DATA_BYTES_PER_SECOND;
+        waitUntil(burstStartedAt + burstNanos);
+        burstBytes = 0;
+        return true;
     }
 
     private static void waitUntil(long deadline) throws InterruptedException {
