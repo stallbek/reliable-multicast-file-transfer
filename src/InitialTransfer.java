@@ -3,6 +3,7 @@ import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
@@ -41,6 +42,11 @@ final class InitialTransfer {
     private long repairReadyAt;
     private long burstStartedAt;
     private int burstBytes;
+    private long originalChunks;
+    private long originalPayloadBytes;
+    private long repairChunks;
+    private long repairPayloadBytes;
+    private long controlPackets;
 
     InitialTransfer(List<SourceFile> files, int chunkSize, UUID sessionId, PacketSink sink, PacketSource source) {
         this.files = files;
@@ -51,6 +57,7 @@ final class InitialTransfer {
     }
 
     void sendFiles() throws IOException, InterruptedException {
+        long startedAt = System.nanoTime();
         announce(false);
         for (SourceFile file : files) {
             announceDuringTransferIfDue();
@@ -59,12 +66,22 @@ final class InitialTransfer {
             sendFileChunks(file);
         }
         announce(true);
+        double seconds = Math.max(1, System.nanoTime() - startedAt) / (double) NANOS_PER_SECOND;
+        System.out.printf(Locale.ROOT,
+                "Initial pass sent %d original chunks (%d payload bytes) and %d control packets in %.3f s (%.1f chunks/s)%n",
+                originalChunks, originalPayloadBytes, controlPackets, seconds, originalChunks / seconds);
     }
 
     void serveRequests() throws IOException, InterruptedException {
+        long reportedRepairs = repairChunks;
         while (!Thread.currentThread().isInterrupted()) {
             if (System.nanoTime() - nextAnnouncement >= 0) {
                 announce(true);
+                if (repairChunks != reportedRepairs) {
+                    System.out.printf(Locale.ROOT, "Repair totals are %d chunks (%d payload bytes), %d control packets so far%n",
+                            repairChunks, repairPayloadBytes, controlPackets);
+                    reportedRepairs = repairChunks;
+                }
                 continue;
             }
             collectRequests(requestTimeoutMillis());
@@ -135,7 +152,7 @@ final class InitialTransfer {
         String name = file.path().getFileName().toString();
         Packets.encode(datagram, new Packets.FileInfo(sessionId, file.id(), file.size(),
                 file.chunkSize(), file.totalChunks(), file.crc32(), name));
-        sink.send(datagram);
+        sendControl();
     }
 
     private void sendFileChunks(SourceFile file) throws IOException, InterruptedException {
@@ -155,7 +172,7 @@ final class InitialTransfer {
         long crc32 = file.readChunk(channel, sequence, payload, checksum);
         Packets.encode(datagram, new Packets.Data(sessionId, file.id(), sequence,
                 file.totalChunks(), crc32, repair, payload));
-        return sendPacedData();
+        return sendPacedData(payload.remaining(), repair);
     }
 
     private void announceDuringTransferIfDue() throws IOException {
@@ -166,12 +183,17 @@ final class InitialTransfer {
 
     private void announce(boolean initialComplete) throws IOException {
         Packets.encode(datagram, new Packets.Announce(sessionId, files.size(), initialComplete));
-        sink.send(datagram);
+        sendControl();
         nextAnnouncement = System.nanoTime() + ANNOUNCE_INTERVAL_NANOS;
     }
 
+    private void sendControl() throws IOException {
+        sink.send(datagram);
+        controlPackets++;
+    }
+
     // Return true when a full burst has been sent and paced
-    private boolean sendPacedData() throws IOException, InterruptedException {
+    private boolean sendPacedData(int payloadBytes, boolean repair) throws IOException, InterruptedException {
         if (burstBytes == 0) {
             burstStartedAt = System.nanoTime();
         }
@@ -179,6 +201,13 @@ final class InitialTransfer {
         // Charge tiny datagrams at least 1 KiB to limit the packet rate
         burstBytes += Math.max(MIN_DATA_CHARGE, datagram.remaining());
         sink.send(datagram);
+        if (repair) {
+            repairChunks++;
+            repairPayloadBytes += payloadBytes;
+        } else {
+            originalChunks++;
+            originalPayloadBytes += payloadBytes;
+        }
         if (burstBytes < DATA_BURST_BYTES) {
             return false;
         }
