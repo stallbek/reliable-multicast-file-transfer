@@ -9,8 +9,7 @@ PA4 is a Java project for reliably distributing files to multiple receivers over
 
 ## Project Structure
 
-- [`src/`](src/) contains the sender, initial transfer, source file reader, shared packet codec, and Java multicast transport.
-- [`original_c_code/`](original_c_code/) contains the reference C starter.
+- [`src/`](src/) contains the Java source code for the project.
 - [`share/`](share/) contains sample transfer files and [`descr.txt`](share/descr.txt).
 - [`Makefile`](Makefile) compiles the Java sources into `build/`.
 
