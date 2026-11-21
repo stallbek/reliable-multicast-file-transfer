@@ -6,8 +6,11 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 public final class Sender {
+    private static final String MULTICAST_GROUP = "239.0.0.1";
+    private static final int MULTICAST_PORT = 5000;
     private static final int DEFAULT_CHUNK_SIZE = 1024;
     private static final int FILE_SCAN_BUFFER_BYTES = 64 * 1024;
     private static final String USAGE = "Usage: java -cp build Sender [-c bytes] [--interface name] [--] file...";
@@ -20,6 +23,7 @@ public final class Sender {
             validateFiles(options.files());
             List<SourceFile> files = inspectFiles(options);
             printInputs(options, files);
+            multicast(options, files);
         } catch (IllegalArgumentException error) {
             System.err.println(error.getMessage());
             System.err.println(USAGE);
@@ -27,6 +31,8 @@ public final class Sender {
         } catch (IOException error) {
             System.err.println(error.getMessage());
             System.exit(1);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -123,6 +129,18 @@ public final class Sender {
         for (SourceFile file : files) {
             System.out.printf("  %s (ID %d): %d bytes, %d chunk(s), CRC32 %08x%n",
                     file.path(), file.id(), file.size(), file.totalChunks(), file.crc32());
+        }
+    }
+
+    private static void multicast(Options options, List<SourceFile> files) throws IOException, InterruptedException {
+        UUID sessionId = UUID.randomUUID();
+        try (MulticastTransport transport = MulticastTransport.open(
+                MULTICAST_GROUP, MULTICAST_PORT, 0, options.interfaceName())) {
+            InitialTransfer transfer = new InitialTransfer(files, options.chunkSize(), sessionId, transport::send);
+            System.out.printf("Sending session %s to %s:%d%n", sessionId, MULTICAST_GROUP, MULTICAST_PORT);
+            transfer.sendFiles();
+            System.out.println("Initial pass complete. Announcing the session until stopped.");
+            transfer.keepAnnouncing();
         }
     }
 }
