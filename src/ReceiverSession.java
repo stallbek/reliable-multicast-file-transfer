@@ -1,17 +1,43 @@
 import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.time.LocalTime;
+
 
 
 // Everything one receiver knows about the current distribution session
 public final class ReceiverSession {
-    private static final int POLL_TIMEOUT_MILLIS = 500;
+    // Shorter poll so the repair timer is checked often even when no packets arrive
+    private static final int POLL_TIMEOUT_MILLIS = 100;
+
+    // Ask for repairs only after this long without any new chunk, so we never ask while data is still flowing
+    private static final long REPAIR_IDLE_NANOS = TimeUnit.MILLISECONDS.toNanos(300);
+
+    // After asking, wait at least this long before asking again
+    private static final long REPAIR_RETRY_NANOS = TimeUnit.MILLISECONDS.toNanos(1000);
+
+    // Random extra delay so receivers that lost the same chunks do not all ask at the same instant
+    private static final long REPAIR_JITTER_NANOS = TimeUnit.MILLISECONDS.toNanos(200);
+
+    // Upper bound on RequestRepair packets per file per round, to keep control traffic small
+    private static final int MAX_RANGES_PER_ROUND = 64;
 
     // Requests are tiny: a 18-byte header plus at most three ints
     private static final int REQUEST_BUFFER_BYTES = 64;
+
+    // How many ranges to spell out in one log line before abbreviating
+    private static final int MAX_RANGES_LOGGED = 10;
+
+    private static final DateTimeFormatter LOG_TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
 
     private final Receiver.Options options;
     private final MulticastTransport transport;
@@ -22,62 +48,121 @@ public final class ReceiverSession {
     // Separate buffer for outgoing requests so we never overwrite a payload we are still using
     private final ByteBuffer requestBuffer = ByteBuffer.allocate(REQUEST_BUFFER_BYTES);
 
+    // Each receiver gets its own subfolder so two receivers on one machine never share files
+    private final Path outputFolder; 
+
+
     // Session state, reset whenever the sender restarts
     private UUID sessionId;
     private SocketAddress senderAddress;
     private int fileCount;
     private boolean initialComplete;
-    private final Map<Integer, Packets.FileInfo> files = new HashMap<>();
+    private final Map<Integer, IncomingFile> files = new HashMap<>();
+
+    // Repair timer state, in System.nanoTime() units
+    private long lastChunkAt; // when we last wrote a new chunk
+    private long nextRepairAt; // earliest time we may ask again
 
     // Statistics (avoid overflowing on big files)
     private long dataPackets;
     private long unknownFileDataPackets;
     private long corruptPackets;
     private long requestsSent;
+    private long chunksWritten;
+    private long repairedChunks;
+    private long duplicateChunks;
+    private long droppedChunks;
+    private long mismatchedChunks;
+    private long repairRounds;
+    
 
 
     ReceiverSession(Receiver.Options options, MulticastTransport transport) {
         this.options = options;
         this.transport = transport;
+        this.outputFolder = options.outputFolderPath().resolve("receiver" + options.receiverId());
     }
 
     void run() throws IOException {
+        if (options.dropInterval() > 0) {
+            log("Loss simulation on: dropping every original chunk whose number + 1 is a multiple of "
+                    + options.dropInterval());
+        }
+
         while (true) {
             SocketAddress source = transport.pollReceive(receiveBuffer, POLL_TIMEOUT_MILLIS);
-            if (source == null) {
-                // Nothing arrived before the timeout
+            if (source != null) {
+                handlePacket(source);
+            }
+
+            // Runs after every packet and every timeout, so repairs are requested even when the network is quiet
+            maybeRequestRepairs();
+        }
+    }
+
+    // NAK-style recovery: once data stops flowing, ask the sender for exactly the chunks we are missing
+    private void maybeRequestRepairs() throws IOException {
+        // The sender ignores repair requests during its first pass, so wait until it has finished
+        if (sessionId == null || !initialComplete) {
+            return;
+        }
+
+        long now = System.nanoTime();
+        if (now - lastChunkAt < REPAIR_IDLE_NANOS || now - nextRepairAt < 0) {
+            return;
+        }
+
+        boolean requested = false;
+        for (IncomingFile file : files.values()) {
+            if (file.isComplete()) {
                 continue;
             }
-
-            Packets.Packet packet = Packets.decode(receiveBuffer);
-            if (packet == null) {
-                corruptPackets++;
-                log("Discarded a corrupt or malformed packet (" + corruptPackets + " so far)");
-                continue;
+            List<int[]> ranges = file.missingRanges(MAX_RANGES_PER_ROUND);
+            for (int[] range : ranges) {
+                Packets.encode(requestBuffer,
+                        new Packets.RequestRepair(sessionId, file.info().fileId(), range[0], range[1]));
+                sendRequest();
             }
+            log(String.format("Requesting repair for file #%d %s: %d chunk(s) missing, ranges %s",
+                    file.info().fileId(), file.info().name(), file.missingCount(), describe(ranges)));
+            requested = true;
+        }
 
-            // Requests are meant for the sender, so another receiver's request is not ours to handle
-            if (packet instanceof Packets.RequestFileInfo || packet instanceof Packets.RequestRepair) {
-                continue;
-            }
+        if (requested) {
+            repairRounds++;
+            long jitter = ThreadLocalRandom.current().nextLong(REPAIR_JITTER_NANOS + 1);
+            nextRepairAt = now + REPAIR_RETRY_NANOS + jitter;
+        }
+    }
 
-            trackSession(packet.sessionId(), source);
+    private void handlePacket(SocketAddress source) throws IOException {
+        Packets.Packet packet = Packets.decode(receiveBuffer);
+        if (packet == null) {
+            corruptPackets++;
+            log("Discarded a corrupt or malformed packet (" + corruptPackets + " so far)");
+            return;
+        }
+        // Requests are meant for the sender, so another receiver's request is not ours to handle
+        if (packet instanceof Packets.RequestFileInfo || packet instanceof Packets.RequestRepair) {
+            return;
+        }
 
-            if (packet instanceof Packets.Announce announce) {
-                handleAnnounce(announce);
-            } else if (packet instanceof Packets.FileInfo info) {
-                handleFileInfo(info);
-            } else if (packet instanceof Packets.Data data) {
-                handleData(data);
-            }
-            // anything else is ignored
+        trackSession(packet.sessionId(), source);
+
+        if (packet instanceof Packets.Announce announce) {
+            handleAnnounce(announce);
+        } else if (packet instanceof Packets.FileInfo info) {
+            handleFileInfo(info);
+        } else if (packet instanceof Packets.Data data) {
+            handleData(data);
         }
     }
 
     // Adopt the first session we hear, follow the sender's address, and start over if the sender restarts
-    private void trackSession(UUID packetSession, SocketAddress source) {
+    private void trackSession(UUID packetSession, SocketAddress source) throws IOException {
         if (sessionId == null) {
             sessionId = packetSession;
+            lastChunkAt = System.nanoTime();
             log("Joined session " + sessionId + " from sender " + source);
         } else if (!sessionId.equals(packetSession)) {
             log("Sender restarted: leaving session " + sessionId + " for " + packetSession);
@@ -88,14 +173,29 @@ public final class ReceiverSession {
     }
 
 
-    private void reset() {
+    private void reset() throws IOException {
         fileCount = 0;
         initialComplete = false;
+
+        // Partial files belong to the old session, so close and delete them
+        for (IncomingFile file : files.values()) {
+            file.close();
+            Files.deleteIfExists(file.partPath());
+        }
         files.clear();
+        lastChunkAt = System.nanoTime();
+        nextRepairAt = 0;
+
         dataPackets = 0;
+        chunksWritten = 0;
+        duplicateChunks = 0;
+        repairedChunks = 0;
+        droppedChunks = 0;
+        mismatchedChunks = 0;
         unknownFileDataPackets = 0;
         corruptPackets = 0;
         requestsSent = 0;
+        repairRounds = 0;
     }
 
     private void handleAnnounce(Packets.Announce announce) throws IOException {
@@ -121,29 +221,71 @@ public final class ReceiverSession {
         }
     }
 
-    private void handleFileInfo(Packets.FileInfo info) {
+    private void handleFileInfo(Packets.FileInfo info) throws IOException {
         // The sender repeats FileInfo whenever any receiver asks, so ignore copies we already have
         if (files.containsKey(info.fileId())) {
             return;
         }
-        files.put(info.fileId(), info);
-        log(String.format("FileInfo: #%d %s, %d bytes, %d chunk(s), CRC32 %08x",
-                info.fileId(), info.name(), info.size(), info.totalChunks(), info.crc32()));
+        IncomingFile file = IncomingFile.open(info, outputFolder);
+        files.put(info.fileId(), file);
+        log(String.format("FileInfo: #%d %s, %d bytes, %d chunk(s), CRC32 %08x -> writing to %s",
+                info.fileId(), info.name(), info.size(), info.totalChunks(), info.crc32(), file.partPath()));
     }
 
-    private void handleData(Packets.Data data) {
+    private void handleData(Packets.Data data) throws IOException{
         dataPackets++;
 
         // Without FileInfo we do not know the file's name or size yet; repairs will resend this chunk later
-        if (!files.containsKey(data.fileId())) {
+        IncomingFile file = files.get(data.fileId());
+        if (file == null) {
             unknownFileDataPackets++;
             return;
         }
 
-        if (data.sequence() == data.totalChunks() - 1) {
-            log(String.format("Data: file %d reached its last chunk, %d data packet(s) so far",
-                    data.fileId(), dataPackets));
+        // The chunk must agree with the FileInfo, otherwise writing it would corrupt the file
+        if (data.totalChunks() != file.info().totalChunks()
+                || data.payload().remaining() != file.expectedLength(data.sequence())) {
+            mismatchedChunks++;
+            log("Discarded chunk " + data.sequence() + " of file #" + data.fileId()
+                    + ": it does not match the file's info");
+            return;
         }
+
+        // Loss simulation: throw away selected original chunks, but never a repair
+        if (shouldDrop(data)) {
+            droppedChunks++;
+            file.markDropped(data.sequence());
+            log("Simulated loss: dropped original chunk " + data.sequence() + " of file #" + data.fileId());
+            return;
+        }
+
+        // Repairs are multicast to everyone, so we often hear chunks we already have
+        if (file.has(data.sequence())) {
+            duplicateChunks++;
+            return;
+        }
+
+        // The payload points into receiveBuffer, so it must be written before the next read
+        file.write(data.sequence(), data.payload(), data.repair());
+        chunksWritten++;
+        lastChunkAt = System.nanoTime();
+
+        if (data.repair()) {
+            repairedChunks++;
+            if (file.wasDropped(data.sequence())) {
+                log("Recovered dropped chunk " + data.sequence() + " of file #" + data.fileId() + " via repair");
+            }
+        }
+
+        if (file.isComplete()) {
+            log(String.format("File #%d %s: all %d chunk(s) received (%d original, %d via repair)",
+                    data.fileId(), file.info().name(), file.info().totalChunks(), file.originalCount(), file.repairedCount()));
+        }
+    }
+
+    private boolean shouldDrop(Packets.Data data) {
+        int interval = options.dropInterval();
+        return interval > 0 && !data.repair() && (data.sequence() + 1) % interval == 0;
     }
 
     // Unicast the encoded request to the address the sender's packets came from
@@ -153,7 +295,21 @@ public final class ReceiverSession {
     }
 
     private void log(String message) {
-        System.out.println("[R" + options.receiverId() + "] " + message);
+        System.out.println(LocalTime.now().format(LOG_TIME) + " [R" + options.receiverId() + "] " + message);
+    }
+
+    // Turn ranges into text such as "[19,20) [39,40) ... (+5 more)"
+    private static String describe(List<int[]> ranges) {
+        StringBuilder text = new StringBuilder();
+        int shown = Math.min(ranges.size(), MAX_RANGES_LOGGED);
+        for (int i = 0; i < shown; i++) {
+            int[] range = ranges.get(i);
+            text.append('[').append(range[0]).append(',').append(range[1]).append(") ");
+        }
+        if (ranges.size() > shown) {
+            text.append("... (+").append(ranges.size() - shown).append(" more)");
+        }
+        return text.toString().trim();
     }
     
 }

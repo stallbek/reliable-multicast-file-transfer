@@ -9,6 +9,8 @@
 build/
 bin/
 obj/
+# Receiver output
+received_files/
 
 # CMake (if the project uses it)
 CMakeFiles/
