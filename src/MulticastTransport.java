@@ -136,16 +136,26 @@ final class MulticastTransport implements Closeable {
         if (destination.getPort() == 0) {
             throw new SocketException("A send port is required to send a packet");
         }
+        
+        int sent = sendTo(packet, destination);
+
+        return sent;
+    }
+
+    // return the bytes sent
+    // receiver calls sendTo to reach the sender
+    int sendTo(ByteBuffer packet, SocketAddress targetAddress) throws IOException {
 
         int start = packet.position();
 
         try {
-            int sent = channel.send(packet, destination);
+            // send to the given address instead of the group
+            int sent = channel.send(packet, targetAddress);
 
             // Wait if the socket cannot accept the packet yet
             while (sent == 0 && packet.hasRemaining()) {
                 waitFor(SelectionKey.OP_WRITE, 0);
-                sent = channel.send(packet, destination);
+                sent = channel.send(packet, targetAddress);
             }
             return sent;
         } finally {
@@ -153,6 +163,7 @@ final class MulticastTransport implements Closeable {
             packet.position(start);
         }
     }
+
 
     // Wait up to one second for a packet without taking it out of the socket
     boolean checkReceive() throws IOException {

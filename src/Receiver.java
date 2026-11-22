@@ -1,0 +1,92 @@
+import java.io.IOException;
+import java.nio.file.Path;
+
+
+
+
+public final class Receiver {
+
+    private static final String MULTICAST_GROUP = "239.0.0.1";
+    private static final int MULTICAST_PORT = 5000;
+    private static final String USAGE = "Usage: java -cp build Receiver [--id n] [--interface name] [--drop n] [--out folder]";
+    private static final String RECEIVE_FOLDER = "received_files";
+
+    private record Options(int receiverId, String interfaceName, int dropInterval, Path outputFolderPath) {}
+    
+
+    public static void main(String[] args) {
+        try {
+            Options options = parseArguments(args);
+
+            // open a transport
+            try (MulticastTransport transport = MulticastTransport.open(
+                MULTICAST_GROUP, 0, MULTICAST_PORT, options.interfaceName())) {
+                
+                    transport.setupReceive();
+
+                    // print a startup line
+                    System.out.println("[R" + options.receiverId() + "] Receiver started, listening on " + MULTICAST_GROUP + ":" + MULTICAST_PORT);
+                
+                    // for now
+                    System.out.println("Joined Group");
+                    // TODO: Receive loop
+            }
+    
+        
+        } catch (IllegalArgumentException error) {
+            System.err.println(error.getMessage());
+            System.err.println(USAGE);
+            System.exit(2);
+        } catch (IOException error) {
+            System.err.println(error.getMessage());
+            System.exit(1);
+        }
+    }
+
+
+    private static Options parseArguments(String[] args) {
+        int id = 1; // default id
+        int dropInterval = 0;
+        String interfaceName = null;
+        Path outputFolderPath = Path.of(RECEIVE_FOLDER);
+
+        for (int index = 0; index < args.length; index++) {
+            String argument = args[index];
+
+            switch (argument) {
+                case "--id" -> id = parsePositiveInt(requireValue(args, ++index, argument), argument);
+                case "--interface" -> {
+                    interfaceName = requireValue(args, ++index, argument);
+                    if (interfaceName.isBlank() || interfaceName.startsWith("-")) {
+                        throw new IllegalArgumentException("Expected an interface name after --interface");
+                    }
+                }
+                case "--drop" -> dropInterval = parsePositiveInt(requireValue(args, ++index, argument), argument);
+                case "--out" -> outputFolderPath = Path.of(requireValue(args, ++index, argument));
+                default -> throw new IllegalArgumentException("Unknown option: " + argument);
+            }
+        }
+        return new Options(id, interfaceName, dropInterval, outputFolderPath);
+    }
+
+    private static String requireValue(String[] args, int index, String option) {
+        if (index == args.length) {
+            throw new IllegalArgumentException("Missing value for " + option);
+        }
+        return args[index];
+    }
+
+    private static int parsePositiveInt(String value, String optionName) {
+        int number;
+        try {
+            number = Integer.parseInt(value);
+        } catch (NumberFormatException error) {
+            throw new IllegalArgumentException("Expected a positive integer after " + optionName + ":" + value);
+        }
+        if (number < 1) {
+            throw new IllegalArgumentException("Expected a positive integer after " + optionName + ":" + value);
+        }
+        return number;
+    }
+    
+}

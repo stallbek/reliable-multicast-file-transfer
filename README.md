@@ -1,5 +1,9 @@
 # PA4 Multicast File Sharing
 
+Group 6
+Jeanette Hu
+Stalbek Ulanbek uulu
+
 PA4 is a Java project for reliably distributing files to multiple receivers over IPv4 multicast.
 
 ## Prerequisites
