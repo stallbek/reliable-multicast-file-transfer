@@ -11,6 +11,7 @@ bin/
 obj/
 # Receiver output
 received_files/
+logs/
 
 # CMake (if the project uses it)
 CMakeFiles/

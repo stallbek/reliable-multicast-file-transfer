@@ -62,12 +62,16 @@ public final class ReceiverSession {
     // Repair timer state, in System.nanoTime() units
     private long lastChunkAt; // when we last wrote a new chunk
     private long nextRepairAt; // earliest time we may ask again
+    // When this receiver joined the session, for the end-to-end timing in the summary
+    private long joinedAt;
 
     // Statistics (avoid overflowing on big files)
     private long dataPackets;
     private long unknownFileDataPackets;
     private long corruptPackets;
     private long requestsSent;
+    private long repairRequestsSent;
+    private long checksumFailures;
     private long chunksWritten;
     private long repairedChunks;
     private long duplicateChunks;
@@ -89,7 +93,8 @@ public final class ReceiverSession {
                     + options.dropInterval());
         }
 
-        while (true) {
+        // Keep going until every announced file has been verified and saved
+        while (!allFilesSaved()) {
             SocketAddress source = transport.pollReceive(receiveBuffer, POLL_TIMEOUT_MILLIS);
             if (source != null) {
                 handlePacket(source);
@@ -98,6 +103,22 @@ public final class ReceiverSession {
             // Runs after every packet and every timeout, so repairs are requested even when the network is quiet
             maybeRequestRepairs();
         }
+
+        log("All " + fileCount + " file(s) verified and saved to " + outputFolder);
+        printSummary();
+    }
+
+    // Done once we know how many files there are, have info for each, and every one passed its checksum
+    private boolean allFilesSaved() {
+        if (fileCount == 0 || files.size() < fileCount) {
+            return false;
+        }
+        for (IncomingFile file : files.values()) {
+            if (!file.isSaved()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // NAK-style recovery: once data stops flowing, ask the sender for exactly the chunks we are missing
@@ -122,6 +143,7 @@ public final class ReceiverSession {
                 Packets.encode(requestBuffer,
                         new Packets.RequestRepair(sessionId, file.info().fileId(), range[0], range[1]));
                 sendRequest();
+                repairRequestsSent++;
             }
             log(String.format("Requesting repair for file #%d %s: %d chunk(s) missing, ranges %s",
                     file.info().fileId(), file.info().name(), file.missingCount(), describe(ranges)));
@@ -162,7 +184,8 @@ public final class ReceiverSession {
     private void trackSession(UUID packetSession, SocketAddress source) throws IOException {
         if (sessionId == null) {
             sessionId = packetSession;
-            lastChunkAt = System.nanoTime();
+            joinedAt = System.nanoTime();
+            lastChunkAt = joinedAt;
             log("Joined session " + sessionId + " from sender " + source);
         } else if (!sessionId.equals(packetSession)) {
             log("Sender restarted: leaving session " + sessionId + " for " + packetSession);
@@ -177,13 +200,16 @@ public final class ReceiverSession {
         fileCount = 0;
         initialComplete = false;
 
-        // Partial files belong to the old session, so close and delete them
+        // Unfinished partial files belong to the old session, so close and delete them
         for (IncomingFile file : files.values()) {
-            file.close();
-            Files.deleteIfExists(file.partPath());
+            if (!file.isSaved()) {
+                file.close();
+                Files.deleteIfExists(file.partPath());
+            }
         }
         files.clear();
-        lastChunkAt = System.nanoTime();
+        joinedAt = System.nanoTime();
+        lastChunkAt = joinedAt;
         nextRepairAt = 0;
 
         dataPackets = 0;
@@ -195,7 +221,10 @@ public final class ReceiverSession {
         unknownFileDataPackets = 0;
         corruptPackets = 0;
         requestsSent = 0;
+        repairRequestsSent = 0;
+        checksumFailures = 0;
         repairRounds = 0;
+
     }
 
     private void handleAnnounce(Packets.Announce announce) throws IOException {
@@ -230,6 +259,11 @@ public final class ReceiverSession {
         files.put(info.fileId(), file);
         log(String.format("FileInfo: #%d %s, %d bytes, %d chunk(s), CRC32 %08x -> writing to %s",
                 info.fileId(), info.name(), info.size(), info.totalChunks(), info.crc32(), file.partPath()));
+    
+        // An empty file has no chunks to wait for, so it is already complete
+        if (file.isComplete()) {
+            finishFile(file);
+        }
     }
 
     private void handleData(Packets.Data data) throws IOException{
@@ -280,7 +314,63 @@ public final class ReceiverSession {
         if (file.isComplete()) {
             log(String.format("File #%d %s: all %d chunk(s) received (%d original, %d via repair)",
                     data.fileId(), file.info().name(), file.info().totalChunks(), file.originalCount(), file.repairedCount()));
+        
+            finishFile(file);        
         }
+    }
+    
+
+    // File-level validation: checksum the reassembled file and only keep it if it matches the sender's CRC32
+    private void finishFile(IncomingFile file) throws IOException {
+        Packets.FileInfo info = file.info();
+        IncomingFile.Checksums checksums = file.computeChecksums();
+        boolean matches = checksums.crc32() == info.crc32();
+
+        log(String.format("Verifying %s: sender CRC32 %08x, received CRC32 %08x -> %s",
+                info.name(), info.crc32(), checksums.crc32(), matches ? "MATCH" : "MISMATCH"));
+
+        if (!matches) {
+            // Should not happen because every chunk was checked, but never keep a bad file
+            checksumFailures++;
+            log("Checksum failed for " + info.name() + ", discarding it and requesting every chunk again");
+            file.restart();
+            lastChunkAt = System.nanoTime();
+            return;
+        }
+
+        file.save();
+        log(String.format("Saved %s (%d bytes, SHA-256 %s)", file.finalPath(), info.size(), checksums.sha256()));
+    }
+
+    private void printSummary() {
+        double seconds = Math.max(1, System.nanoTime() - joinedAt) / 1e9;
+        long totalBytes = 0;
+        for (IncomingFile file : files.values()) {
+            totalBytes += file.info().size();
+        }
+
+        System.out.printf("""
+
+                [R%d] Receiver statistics
+                  Files saved             %,d (%,d bytes)
+                  Time since joining      %.3f s
+                  Throughput              %,.1f data packets/s, %,.1f KB/s
+                  Data packets received   %,d
+                  Chunks written          %,d (%,d original, %,d via repair)
+                  Duplicate chunks        %,d
+                  Simulated drops         %,d
+                  Corrupt packets         %,d
+                  Mismatched chunks       %,d
+                  Chunks before FileInfo  %,d
+                  Checksum failures       %,d
+                  Requests sent           %,d (%,d repair ranges in %,d round(s))
+                """,
+                options.receiverId(), files.size(), totalBytes, seconds,
+                dataPackets / seconds, totalBytes / 1024.0 / seconds,
+                dataPackets, chunksWritten, chunksWritten - repairedChunks, repairedChunks,
+                duplicateChunks, droppedChunks, corruptPackets, mismatchedChunks,
+                unknownFileDataPackets, checksumFailures,
+                requestsSent, repairRequestsSent, repairRounds);
     }
 
     private boolean shouldDrop(Packets.Data data) {

@@ -8,15 +8,28 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.zip.CRC32;
 
 // One file being received: which chunks have arrived, and the partial file they are written into
 public final class IncomingFile implements Closeable {
     // Chunks are written here until the whole file is verified
     private static final String PART_SUFFIX = ".part";
 
+    // Read size when checksumming the finished file
+    private static final int VERIFY_BUFFER_BYTES = 64 * 1024;
+
+    // Checksums of the reassembled file: CRC32 to compare with the sender, SHA-256 to show in the integrity test
+    record Checksums(long crc32, String sha256) {}
+
     private final Packets.FileInfo info; // name, size, chunk size, totalChunks, CRC32 from the sender
     private final Path partPath; // e.g. received_files/receiver1/illustration.jpeg.part
+    private final Path finalPath; // e.g. received_files/receiver1/illustration.jpeg
     private final FileChannel channel; // the open file we write chunks into
+    
 
     // Bit i is set once chunk i has been written to disk
     private final BitSet received; 
@@ -24,10 +37,12 @@ public final class IncomingFile implements Closeable {
     private int originalCount; // chunks that arrived in the first pass
     private int repairedCount; // chunks that arrived as repairs
     private final BitSet dropped; // chunks thrown away by --drop
+    private boolean saved; // true once the file passed its checksum and was renamed
 
-    private IncomingFile(Packets.FileInfo info, Path partPath, FileChannel channel) {
+    private IncomingFile(Packets.FileInfo info, Path partPath, Path finalPath, FileChannel channel) {
         this.info = info;
         this.partPath = partPath;
+        this.finalPath = finalPath;
         this.channel = channel;
         this.received = new BitSet(info.totalChunks());
         this.dropped = new BitSet(info.totalChunks());
@@ -41,7 +56,7 @@ public final class IncomingFile implements Closeable {
         // Start from an empty file: leftovers from a crashed run cannot be trusted
         FileChannel channel = FileChannel.open(partPath, StandardOpenOption.CREATE,
                 StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.READ, StandardOpenOption.WRITE);
-        return new IncomingFile(info, partPath, channel);
+        return new IncomingFile(info, partPath, folder.resolve(info.name()), channel);
     }
 
     Packets.FileInfo info() {
@@ -127,6 +142,61 @@ public final class IncomingFile implements Closeable {
 
     Path partPath() {
         return partPath;
+    }
+    
+    Path finalPath() {
+        return finalPath;
+    }
+
+    boolean isSaved() {
+        return saved;
+    }
+
+    // Read the whole partial file back from disk and checksum exactly what was written
+    Checksums computeChecksums() throws IOException {
+        CRC32 crc32 = new CRC32();
+        MessageDigest sha256 = newSha256();
+        ByteBuffer buffer = ByteBuffer.allocate(VERIFY_BUFFER_BYTES);
+        long position = 0;
+        while (position < info.size()) {
+            buffer.clear();
+            int read = channel.read(buffer, position);
+            if (read == -1) {
+                throw new IOException("Partial file is shorter than expected: " + partPath);
+            }
+            buffer.flip();
+            crc32.update(buffer.duplicate());
+            sha256.update(buffer);
+            position += read;
+        }
+        return new Checksums(crc32.getValue(), HexFormat.of().formatHex(sha256.digest()));
+    }
+
+    // The file passed its checksum: close it and give it its real name
+    void save() throws IOException {
+        // Windows cannot rename a file that is still open
+        channel.close();
+        Files.move(partPath, finalPath, StandardCopyOption.REPLACE_EXISTING);
+        saved = true;
+    }
+
+    // The file failed its checksum: throw away everything so every chunk is requested again
+    void restart() throws IOException {
+        channel.truncate(0);
+        received.clear();
+        dropped.clear();
+        receivedCount = 0;
+        originalCount = 0;
+        repairedCount = 0;
+    }
+
+    private static MessageDigest newSha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException error) {
+            // Every Java runtime is required to support SHA-256
+            throw new IllegalStateException(error);
+        }
     }
 
     @Override
