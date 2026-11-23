@@ -148,6 +148,22 @@ A few seconds after the sender starts, press Ctrl+C in receiver 2's terminal. Th
 ## Running Across Machines
  
 Run the sender and receivers on machines connected to the same LAN; multicast is not routed beyond it. If a machine has several adapters (Wi-Fi, Ethernet, VPN or virtual adapters), pass the same `--interface <name>` to the sender and the receivers. Allow Java through the firewall on private networks, because receivers send repair requests to the sender by unicast. Some campus and public Wi-Fi networks block multicast.
+ 
+We tested across a Windows PC and a MacBook. On our home network, multicast passed between Wi-Fi clients but not between Ethernet and Wi-Fi, so both machines used Wi-Fi:
+ 
+```bash
+java -cp build Receiver --id 1 --interface en0                                      # macOS
+java -cp build Receiver --id 2 --interface wlan0                                    # Windows
+java -cp build Sender --interface wlan0 share/descr.txt share/illustration.jpeg     # Windows
+```
+ 
+Java's adapter names differ from the names in Windows settings (for example `wlan0` or `eth8`). To list them, run this in `jshell`:
+ 
+```java
+java.net.NetworkInterface.networkInterfaces().forEach(n -> { try { if (n.isUp()) System.out.println(n.getName() + "  ->  " + n.getDisplayName() + "  " + n.inetAddresses().toList()); } catch (Exception e) {} });
+```
+ 
+Virtual adapters such as VPNs or ZeroTier can be picked automatically, so pass `--interface` explicitly when testing across machines.
 
 
 ## Additional Notes
