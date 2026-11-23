@@ -26,7 +26,7 @@ public final class IncomingFile implements Closeable {
     record Checksums(long crc32, String sha256) {}
 
     private final Packets.FileInfo info; // name, size, chunk size, totalChunks, CRC32 from the sender
-    private final Path partPath; // e.g. received_files/receiver1/illustration.jpeg.part
+    private final Path partPath; // e.g. received_files/receiver1.parts/illustration.jpeg.part
     private final Path finalPath; // e.g. received_files/receiver1/illustration.jpeg
     private final FileChannel channel; // the open file we write chunks into
     
@@ -48,10 +48,12 @@ public final class IncomingFile implements Closeable {
         this.dropped = new BitSet(info.totalChunks());
     }
 
-    // Create (or overwrite) the partial file for this FileInfo inside the given folder
+    // Keep temporary paths separate from published filenames
     static IncomingFile open(Packets.FileInfo info, Path folder) throws IOException {
         Files.createDirectories(folder);
-        Path partPath = folder.resolve(info.name() + PART_SUFFIX);
+        Path partFolder = folder.resolveSibling(folder.getFileName() + ".parts");
+        Files.createDirectories(partFolder);
+        Path partPath = partFolder.resolve(info.name() + PART_SUFFIX);
 
         // Start from an empty file: leftovers from a crashed run cannot be trusted
         FileChannel channel = FileChannel.open(partPath, StandardOpenOption.CREATE,

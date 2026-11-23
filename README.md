@@ -66,11 +66,11 @@ java -cp build Receiver --id 1
 | Option | Default | Meaning |
 |---|---|---|
 | `--id n` | `1` | Receiver ID. Shown as `[Rn]` in every log line and used for the output folder `received_files/receivern/`. Give each receiver on the same machine a different ID. |
-| `--interface name` | auto | Network adapter to join the multicast group on. Use the same adapter as the sender. |
+| `--interface name` | auto | Network adapter to join the multicast group on. Choose the local adapter connected to the sender's LAN. |
 | `--drop n` | off | Loss simulation: discard every original data chunk whose number + 1 is a multiple of `n` (chunks `n-1`, `2n-1`, ...). Repair chunks are never discarded. |
 | `--out folder` | `received_files` | Parent folder for the receiver's output. |
  
-The receiver joins `239.0.0.1:5000`, follows the first session it hears, and writes each chunk directly to `<name>.part` at its byte offset. After the sender finishes its first pass, the receiver requests any missing chunks as `[start, end)` ranges by unicast to the sender, and the sender multicasts the repairs. When a file has every chunk, the receiver checks its CRC32 against the sender's, renames it to its real name, and prints its SHA-256. Once every file is saved, the receiver prints its statistics and exits.
+The receiver joins `239.0.0.1:5000`, follows the first session it hears, and writes each chunk directly to `<name>.part` at its byte offset. Partial files go in `received_files/receiver<n>.parts/`, and verified files go in `received_files/receiver<n>/`. After the sender finishes its first pass, the receiver requests any missing chunks as `[start, end)` ranges by unicast to the sender, and the sender multicasts the repairs. When a file has every chunk, the receiver checks its CRC32 against the sender's, renames it to its real name, and prints its SHA-256. Once every file is saved, the receiver prints its statistics and exits.
  
 Receiver log lines are timestamped. The important ones are:
  
@@ -87,7 +87,16 @@ The final statistics report files and bytes saved, time since joining, throughpu
  
 Run each command in a separate terminal from the repository root. Stop the sender with Ctrl+C between scenarios so each one starts a new session. To start from a clean output folder, delete `received_files/` first. Receivers exit on their own once every file is verified.
  
-To keep the output as evidence, append `| Tee-Object logs\<name>.txt` (PowerShell) or `| tee logs/<name>.txt` (bash) to a command.
+To save terminal output, copy the example for your shell. Each example creates `logs/` if needed. Use a different filename for each process.
+
+```bash
+mkdir -p logs && java -cp build Receiver --id 1 | tee logs/receiver1.txt
+```
+
+```powershell
+New-Item -ItemType Directory -Path logs -Force | Out-Null
+java -cp build Receiver --id 1 | Tee-Object -FilePath logs\receiver1.txt
+```
 
 ### 1. Basic Multicast Transfer
  
@@ -147,7 +156,7 @@ A few seconds after the sender starts, press Ctrl+C in receiver 2's terminal. Th
  
 ## Running Across Machines
  
-Run the sender and receivers on machines connected to the same LAN; multicast is not routed beyond it. If a machine has several adapters (Wi-Fi, Ethernet, VPN or virtual adapters), pass the same `--interface <name>` to the sender and the receivers. Allow Java through the firewall on private networks, because receivers send repair requests to the sender by unicast. Some campus and public Wi-Fi networks block multicast.
+Run the sender and receivers on machines connected to the same LAN. If a machine has several adapters (Wi-Fi, Ethernet, VPN or virtual adapters), use `--interface <name>` to select its adapter connected to that LAN. The name can differ between machines. Allow Java through the firewall on private networks, because receivers send repair requests to the sender by unicast. Some campus and public Wi-Fi networks block multicast.
  
 We tested across a Windows PC and a MacBook. On our home network, multicast passed between Wi-Fi clients but not between Ethernet and Wi-Fi, so both machines used Wi-Fi:
  

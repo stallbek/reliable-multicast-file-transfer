@@ -22,7 +22,7 @@ Computing the whole-file CRC32 means reading each source file once before sendin
  
 The receiver writes each chunk to `<name>.part` at its byte offset (sequence number times chunk size) as soon as it arrives, instead of buffering the file in memory. A bitmap with one bit per chunk records which chunks are on disk. Out-of-order chunks and retransmissions land directly in their final place, so the receiver needs no reordering buffer, and a duplicate is detected with a single bit test.
  
-This keeps memory use independent of file size. Our largest test file is 259 MB, or 252,840 chunks: buffering it would take 259 MB per receiver, while its bitmap takes about 31 KB. The cost is one small write per chunk, which the operating system's page cache absorbs; receivers kept up with about 1,090 packets per second without loss.
+The bitmaps for received and dropped chunks grow with the number of chunks. For our largest test file of 259 MB, or 252,840 chunks, the two bitmaps together take about 62 KiB per receiver. The cost is one small write per chunk, which the operating system's page cache absorbs; receivers kept up with about 1,090 packets per second without loss.
  
 ## Timing and shape of repair requests
  
@@ -48,7 +48,7 @@ No component waits for a receiver. Stopping one therefore blocks neither the sen
  
 ## Receiver statistics
  
-Each log line carries a millisecond timestamp, so events can be compared across terminals. When it finishes, a receiver prints files and bytes saved, time since it joined, throughput in packets and KB per second, and chunks received in the initial pass and by repair. It also prints duplicate, dropped, corrupt and mismatched chunks, checksum failures, and the number of requests, repair ranges and rounds. A receiver cannot see when the sender's first packet left, so it measures time from when it joined. The end-to-end latency combines this with the sender's elapsed time.
+Each log line carries a millisecond timestamp, so events can be compared across terminals. When it finishes, a receiver prints files and bytes saved, time since it joined, throughput in packets and KB per second, and chunks received in the initial pass and by repair. It also prints duplicate, dropped, corrupt and mismatched chunks, checksum failures, and the number of requests, repair ranges and rounds. A receiver cannot see when the sender's first packet left, so it measures time from when it joined. End-to-end latency runs from the sender's first packet until the last participating receiver verifies its final file.
  
 ## Testing
  
