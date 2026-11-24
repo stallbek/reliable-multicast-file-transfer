@@ -22,7 +22,7 @@ Computing the whole-file CRC32 means reading each source file once before sendin
  
 The receiver writes each chunk to `<name>.part` at its byte offset (sequence number times chunk size) as soon as it arrives, instead of buffering the file in memory. A bitmap with one bit per chunk records which chunks are on disk. Out-of-order chunks and retransmissions land directly in their final place, so the receiver needs no reordering buffer, and a duplicate is detected with a single bit test.
  
-The bitmaps for received and dropped chunks grow with the number of chunks. For our largest test file of 259 MB, or 252,840 chunks, the two bitmaps together take about 62 KiB per receiver. The cost is one small write per chunk, which the operating system's page cache absorbs; receivers kept up with about 1,090 packets per second without loss.
+Memory use is therefore set by the chunk count, not the file size. For our largest test file of 259 MB, or 252,840 chunks, the received and dropped bitmaps together take about 62 KiB per receiver, instead of 259 MB to buffer the file. The cost is one small disk write per chunk, which the operating system's page cache absorbs; receivers kept up with about 1,090 packets per second without loss.
  
 ## Timing and shape of repair requests
  
@@ -34,13 +34,13 @@ Each request names a half-open range of missing chunks, so a gap costs one small
  
 Besides the chunk CRC32, the receiver checks that each chunk's length and chunk count agree with the file's metadata before writing it. When every chunk has arrived, it reads the whole file back from disk and compares its CRC32 with the one in the metadata. Reading back covers write errors as well as network errors.
  
-Only a file that passes is renamed from `.part` to its real name, so a partial or corrupt file never looks finished. If the check fails, the receiver empties the file and requests every chunk again. After saving, the receiver also prints the file's SHA-256. CRC32 is meant for accidental corruption; SHA-256 lets anyone confirm a copy independently with `Get-FileHash` or `sha256sum`.
+Only a file that passes is moved from `receiver<n>.parts/` into `receiver<n>/` under its real name, so the output folder only ever holds complete, verified files. If the check fails, the receiver empties the file and requests every chunk again. After saving, the receiver also prints the file's SHA-256. CRC32 is meant for accidental corruption; SHA-256 lets anyone confirm a copy independently with `Get-FileHash` or `sha256sum`.
  
 ## Late receivers, restarts and failures
  
 A receiver follows the first session ID it hears from any packet, since a late receiver may hear a chunk before an announcement. For every announced file whose metadata it lacks, it requests the metadata. The two-second announcements double as its retry timer, so a lost request or reply is simply repeated at the next announcement. Chunks that arrive before their file's metadata cannot be placed; the receiver skips them and recovers them later with a repair request.
  
-No component waits for a receiver. Stopping one therefore blocks neither the sender nor the other receivers. A restarted receiver empties its old `.part` files, since it cannot tell which bytes were valid, and recovers like a late receiver. If the session ID changes, the sender has restarted: the receiver deletes its unfinished files and follows the new session.
+No component waits for a receiver. Stopping one therefore blocks neither the sender nor the other receivers. A restarted receiver empties its old `.part` files in `receiver<n>.parts/`, since it cannot tell which bytes were valid, and recovers like a late receiver. If the session ID changes, the sender has restarted: the receiver deletes its unfinished files and follows the new session.
  
 ## Simulating packet loss
  

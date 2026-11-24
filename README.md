@@ -10,7 +10,7 @@ PA4 is a Java project for reliably distributing files to multiple receivers over
 
 ## Prerequisites
 
-- **JDK 17** and **Make** to build the Java sources.
+- **JDK 17** to build and run the Java sources. **Make** is optional (see Build).
 - **Git LFS** to download the CSV datasets in `share/`.
 
 ## Project Structure
@@ -70,7 +70,7 @@ java -cp build Receiver --id 1
 | `--drop n` | off | Loss simulation: discard every original data chunk whose number + 1 is a multiple of `n` (chunks `n-1`, `2n-1`, ...). Repair chunks are never discarded. |
 | `--out folder` | `received_files` | Parent folder for the receiver's output. |
  
-The receiver joins `239.0.0.1:5000`, follows the first session it hears, and writes each chunk directly to `<name>.part` at its byte offset. Partial files go in `received_files/receiver<n>.parts/`, and verified files go in `received_files/receiver<n>/`. After the sender finishes its first pass, the receiver requests any missing chunks as `[start, end)` ranges by unicast to the sender, and the sender multicasts the repairs. When a file has every chunk, the receiver checks its CRC32 against the sender's, renames it to its real name, and prints its SHA-256. Once every file is saved, the receiver prints its statistics and exits.
+The receiver joins `239.0.0.1:5000`, follows the first session it hears, and writes each chunk directly to `<name>.part` at its byte offset. Partial files go in `received_files/receiver<n>.parts/`, and verified files go in `received_files/receiver<n>/`. After the sender finishes its first pass, the receiver requests any missing chunks as `[start, end)` ranges by unicast to the sender, and the sender multicasts the repairs. When a file has every chunk, the receiver checks its CRC32 against the sender's, moves it to `received_files/receiver<n>/` under its real name, and prints its SHA-256. Once every file is saved, the receiver prints its statistics and exits.
  
 Receiver log lines are timestamped. The important ones are:
  
@@ -80,23 +80,14 @@ Receiver log lines are timestamped. The important ones are:
 - `Recovered dropped chunk ... via repair`: a dropped chunk arriving as a repair.
 - `Verifying ...: sender CRC32 ..., received CRC32 ... -> MATCH`: file-level validation.
 - `Saved ... (SHA-256 ...)`: the verified file and its SHA-256.
+
 The final statistics report files and bytes saved, time since joining, throughput (data packets per second and KB/s), chunks received as originals and as repairs, duplicates, simulated drops, corrupt packets (failed chunk CRC32), checksum failures, and requests sent.
 
 
-## Reproducing the Test Scenarios from assignment instruction
+## Reproducing the Test Scenarios
  
 Run each command in a separate terminal from the repository root. Stop the sender with Ctrl+C between scenarios so each one starts a new session. To start from a clean output folder, delete `received_files/` first. Receivers exit on their own once every file is verified.
- 
-To save terminal output, copy the example for your shell. Each example creates `logs/` if needed. Use a different filename for each process.
 
-```bash
-mkdir -p logs && java -cp build Receiver --id 1 | tee logs/receiver1.txt
-```
-
-```powershell
-New-Item -ItemType Directory -Path logs -Force | Out-Null
-java -cp build Receiver --id 1 | Tee-Object -FilePath logs\receiver1.txt
-```
 
 ### 1. Basic Multicast Transfer
  
