@@ -44,8 +44,8 @@ public final class IncomingFile implements Closeable {
         this.partPath = partPath;
         this.finalPath = finalPath;
         this.channel = channel;
-        this.received = new BitSet(info.totalChunks());
-        this.dropped = new BitSet(info.totalChunks());
+        this.received = new BitSet(info.totalChunks()); // bit i is 1 once chunk i is safely on disk
+        this.dropped = new BitSet(info.totalChunks()); // bit i is 1 if --drop threw chunk i away (only used to log)
     }
 
     // Keep temporary paths separate from published filenames
