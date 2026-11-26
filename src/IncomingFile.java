@@ -19,7 +19,7 @@ public final class IncomingFile implements Closeable {
     // Chunks are written here until the whole file is verified
     private static final String PART_SUFFIX = ".part";
 
-    // Read size when checksumming the finished file
+    // Read size (64K) when checksumming the finished file
     private static final int VERIFY_BUFFER_BYTES = 64 * 1024;
 
     // Checksums of the reassembled file: CRC32 to compare with the sender, SHA-256 to show in the integrity test
@@ -49,6 +49,7 @@ public final class IncomingFile implements Closeable {
     }
 
     // Keep temporary paths separate from published filenames
+    // creating the partial file
     static IncomingFile open(Packets.FileInfo info, Path folder) throws IOException {
         Files.createDirectories(folder);
         Path partFolder = folder.resolveSibling(folder.getFileName() + ".parts");
@@ -65,18 +66,19 @@ public final class IncomingFile implements Closeable {
         return info;
     }
 
-    boolean has(int sequence) {
-        return received.get(sequence);
+    boolean has(int sequence) { // is this chunk already on disk?
+        return received.get(sequence); // (how duplicates are spotted)
     }
 
     // Every chunk is chunkSize bytes except possibly the last one
-    int expectedLength(int sequence) {
-        long offset = (long) sequence * info.chunkSize();
+    int expectedLength(int sequence) { // ReceiverSession uses this to reject a chunk with wrong length
+        long offset = (long) sequence * info.chunkSize(); // long prevent overflowing on large files
         return (int) Math.min(info.chunkSize(), info.size() - offset);
     }
 
     // Write the payload at the chunk's byte offset and mark the chunk as received
     void write(int sequence, ByteBuffer payload, boolean repair) throws IOException {
+        // where this chunk belongs in the file
         long offset = (long) sequence * info.chunkSize();
 
         // Work on a duplicate so the caller's buffer position is left alone
@@ -85,6 +87,7 @@ public final class IncomingFile implements Closeable {
 
         // A positional write may take more than one call, so keep going until every byte is out
         while (bytes.hasRemaining()) {
+            // writes at that exact byte offset, no matter what was written before
             channel.write(bytes, offset + (bytes.position() - start));
         }
 
@@ -97,8 +100,9 @@ public final class IncomingFile implements Closeable {
         }
     }
 
+    // remember which chunks --drop discarded
     void markDropped(int sequence) {
-        dropped.set(sequence);
+        dropped.set(sequence); 
     }
 
     boolean wasDropped(int sequence) {
@@ -158,15 +162,16 @@ public final class IncomingFile implements Closeable {
     Checksums computeChecksums() throws IOException {
         CRC32 crc32 = new CRC32();
         MessageDigest sha256 = newSha256();
+        // reads the file back from disk 64 KB at a time
         ByteBuffer buffer = ByteBuffer.allocate(VERIFY_BUFFER_BYTES);
         long position = 0;
         while (position < info.size()) {
-            buffer.clear();
+            buffer.clear(); // gets the buffer ready to fill
             int read = channel.read(buffer, position);
             if (read == -1) {
                 throw new IOException("Partial file is shorter than expected: " + partPath);
             }
-            buffer.flip();
+            buffer.flip(); // gets it ready to read from
             crc32.update(buffer.duplicate());
             sha256.update(buffer);
             position += read;
