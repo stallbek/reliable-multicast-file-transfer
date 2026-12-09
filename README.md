@@ -6,12 +6,18 @@ McGill University · COMP 535 Computer Networks · Jeanette Hu and Stalbek Ulanb
 
 ## Demo: Recover dropped chunks
 
-Build with `make`, then run the following in three separate terminals on the same Mac. Start the receivers before the sender. These commands use the loopback adapter, `lo0`. On another OS, substitute the name of a multicast-capable adapter and use the same adapter for all three processes.
+Build with `make` and generate a local binary test file:
+
+```sh
+dd if=/dev/urandom of=share/demo.bin bs=1024 count=78
+```
+
+Then run the following in three separate terminals on the same Mac. Start the receivers before the sender. These commands use the loopback adapter, `lo0`. On another OS, substitute the name of a multicast-capable adapter and use the same adapter for all three processes.
 
 ```sh
 java -cp build Receiver --interface lo0 --id 1 --drop 20
 java -cp build Receiver --interface lo0 --id 2
-java -cp build Sender --interface lo0 share/descr.txt share/illustration.jpeg
+java -cp build Sender --interface lo0 share/descr.txt share/demo.bin
 ```
 
 Receiver 1 logs which original chunks it drops, the ranges it requests, and which chunks it recovers. Receiver 2 receives the initial stream normally. Both verify the reconstructed files and print their SHA-256 hashes. Press Ctrl+C in the sender terminal when finished.
@@ -28,7 +34,6 @@ Stalbek's contributions include the Java multicast transport, shared packet code
 ## Prerequisites
 
 - **JDK 17 or later**. **Make** is optional (see Build).
-- **Git LFS** is needed only for the large CSV datasets. The text and JPEG files are enough for the demo above.
 
 ## Project Structure
 
@@ -37,7 +42,7 @@ Stalbek's contributions include the Java multicast transport, shared packet code
     - `Receiver.java`, `ReceiverSession.java`, `IncomingFile.java`: the receiver.
     - `Packets.java`: the packet format shared by both sides.
     - `MulticastTransport.java`: the UDP multicast socket shared by both sides.
-- [`share/`](share/) contains sample transfer files and [`descr.txt`](share/descr.txt).
+- [`share/`](share/) contains [`descr.txt`](share/descr.txt) and holds the locally generated transfer fixtures.
 - [`Makefile`](Makefile) compiles the Java sources into `build/`.
 
 ## Build
@@ -63,7 +68,7 @@ javac --release 17 -d build src/*.java
 Multicast the sample text and binary files.
 
 ```bash
-java -cp build Sender -c 1024 share/descr.txt share/illustration.jpeg
+java -cp build Sender -c 1024 share/descr.txt share/demo.bin
 ```
 
 The chunk size defaults to 1024 bytes. The sender prints the file metadata and CRC32 values, then sends one pass to `239.0.0.1:5000`. It announces the session and answers file info requests during and after the first pass. When the first pass ends, it multicasts any requested chunks with the repair flag set. Receivers send requests to the source address and UDP port of a sender packet. Press Ctrl+C to stop the sender. Pass `--interface <name>` to choose the network adapter.
@@ -111,7 +116,7 @@ Run each command in a separate terminal from the repository root. Stop the sende
 ```bash
 java -cp build Receiver --id 1
 java -cp build Receiver --id 2
-java -cp build Sender share/descr.txt share/illustration.jpeg
+java -cp build Sender share/descr.txt share/demo.bin
 ```
  
 Start both receivers first, then the sender. Each receiver prints `all N chunk(s) received`, a `MATCH` and `Saved` line for every file, and `All 2 file(s) verified and saved`.
@@ -121,22 +126,26 @@ Start both receivers first, then the sender. Each receiver prints `all N chunk(s
 Run scenario 1, then compare the original and received files. The receivers already print the sender's CRC32 next to the received CRC32 and the SHA-256 of each saved file. To check independently:
  
 ```powershell
-Get-FileHash share\descr.txt, received_files\receiver1\descr.txt, received_files\receiver2\descr.txt, share\illustration.jpeg, received_files\receiver1\illustration.jpeg, received_files\receiver2\illustration.jpeg -Algorithm SHA256 | Select-Object Hash, @{Name='File'; Expression={Resolve-Path -Relative $_.Path}} | Format-Table -AutoSize
+Get-FileHash share\descr.txt, received_files\receiver1\descr.txt, received_files\receiver2\descr.txt, share\demo.bin, received_files\receiver1\demo.bin, received_files\receiver2\demo.bin -Algorithm SHA256 | Select-Object Hash, @{Name='File'; Expression={Resolve-Path -Relative $_.Path}} | Format-Table -AutoSize
 ```
  
 ```bash
-sha256sum share/descr.txt received_files/receiver*/descr.txt share/illustration.jpeg received_files/receiver*/illustration.jpeg
+sha256sum share/descr.txt received_files/receiver*/descr.txt share/demo.bin received_files/receiver*/demo.bin
 ```
  
-Every copy of a file must have the same hash as the original. `descr.txt` is the text file and `illustration.jpeg` the binary file.
+Every copy of a file must have the same hash as the original. `descr.txt` is the text file and `demo.bin` is the generated binary file.
  
 ### 3. Late Receiver
  
-Use a large file so the first pass lasts long enough to join partway through.
+Generate a larger local fixture so the first pass lasts long enough to join partway through:
+
+```sh
+dd if=/dev/urandom of=share/large-demo.bin bs=1048576 count=128
+```
  
 ```bash
 java -cp build Receiver --id 1
-java -cp build Sender share/descr.txt share/illustration.jpeg share/train.csv
+java -cp build Sender share/descr.txt share/demo.bin share/large-demo.bin
 java -cp build Receiver --id 2    # start a few seconds after the sender
 ```
  
@@ -147,17 +156,19 @@ Receiver 2's `Joined session` timestamp is later than receiver 1's. After the fi
 ```bash
 java -cp build Receiver --id 1 --drop 20
 java -cp build Receiver --id 2
-java -cp build Sender share/descr.txt share/illustration.jpeg
+java -cp build Sender share/descr.txt share/demo.bin
 ```
  
-Receiver 1 prints `Simulated loss: dropped original chunk 19`, `39` and `59` of the image, requests `[19,20) [39,40) [59,60)`, prints `Recovered dropped chunk ... via repair` for each one, and finishes with `(75 original, 3 via repair)` and `MATCH`.
+Receiver 1 prints `Simulated loss: dropped original chunk 19`, `39` and `59` of the binary file, requests `[19,20) [39,40) [59,60)`, prints `Recovered dropped chunk ... via repair` for each one, and finishes with `(75 original, 3 via repair)` and `MATCH`.
  
 ### 5. Receiver Failure
+
+Use the large fixture from scenario 3.
  
 ```bash
 java -cp build Receiver --id 1
 java -cp build Receiver --id 2
-java -cp build Sender share/train.csv
+java -cp build Sender share/large-demo.bin
 ```
  
 A few seconds after the sender starts, press Ctrl+C in receiver 2's terminal. The sender keeps sending and receiver 1 still finishes with `MATCH` and `Saved`. Optionally, run `java -cp build Receiver --id 2` again: it rejoins the same session as a late receiver, requests the chunks it missed, and finishes.
@@ -171,7 +182,7 @@ We tested across a Windows PC and a MacBook. On our home network, multicast pass
 ```bash
 java -cp build Receiver --id 1 --interface en0                                      # macOS
 java -cp build Receiver --id 2 --interface wlan0                                    # Windows
-java -cp build Sender --interface wlan0 share/descr.txt share/illustration.jpeg     # Windows
+java -cp build Sender --interface wlan0 share/descr.txt share/demo.bin     # Windows
 ```
  
 Java's adapter names differ from the names in Windows settings (for example `wlan0` or `eth8`). To list them, run this in `jshell`:

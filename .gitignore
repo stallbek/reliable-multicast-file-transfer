@@ -30,3 +30,7 @@ vgcore.*
 # OS junk
 .DS_Store
 Thumbs.db
+
+# Locally generated transfer fixtures
+/share/demo.bin
+/share/large-demo.bin
