@@ -14,12 +14,12 @@ import java.time.LocalTime;
 
 
 
-// Everything one receiver knows about the current distribution session
+/** Tracks one receiver's session, partial files, and repair requests. */
 public final class ReceiverSession {
     // Shorter poll so the repair timer is checked often even when no packets arrive
     private static final int POLL_TIMEOUT_MILLIS = 100;
 
-    // Ask for repairs only after this long without any new chunk, so we never ask while data is still flowing
+    // Wait for a quiet period so in-flight chunks have time to arrive.
     private static final long REPAIR_IDLE_NANOS = TimeUnit.MILLISECONDS.toNanos(300);
 
     // After asking, wait at least this long before asking again
@@ -31,7 +31,7 @@ public final class ReceiverSession {
     // Upper bound on RequestRepair packets per file per round, to keep control traffic small
     private static final int MAX_RANGES_PER_ROUND = 64;
 
-    // Requests are tiny: a 18-byte header plus at most three ints
+    // Requests use an 18-byte header and at most three integers.
     private static final int REQUEST_BUFFER_BYTES = 64;
 
     // How many ranges to spell out in one log line before abbreviating
@@ -54,7 +54,7 @@ public final class ReceiverSession {
 
     // Session state, reset whenever the sender restarts
     private UUID sessionId; // sender's session
-    private SocketAddress senderAddress; // where the request go
+    private SocketAddress senderAddress; // unicast destination for requests
     private int fileCount; // from sender's announce
     private boolean initialComplete; // from sender's announce
     private final Map<Integer, IncomingFile> files = new HashMap<>(); // fileID -> IncomingFile
@@ -102,7 +102,7 @@ public final class ReceiverSession {
             }
 
             // Runs after every packet and every timeout, so repairs are requested even when the network is quiet
-            maybeRequestRepairs(); // matters for late joiner
+            maybeRequestRepairs();
         }
 
         log("All " + fileCount + " file(s) verified and saved to " + outputFolder);
@@ -122,7 +122,7 @@ public final class ReceiverSession {
         return true;
     }
 
-    // NAK-style recovery: once data stops flowing, ask the sender for exactly the chunks we are missing
+    // Request only missing ranges after the initial pass and a quiet period.
     private void maybeRequestRepairs() throws IOException {
         // The sender ignores repair requests during its first pass, so wait until it has finished
         if (sessionId == null || !initialComplete) {
@@ -131,7 +131,6 @@ public final class ReceiverSession {
 
         long now = System.nanoTime();
         if (now - lastChunkAt < REPAIR_IDLE_NANOS || now - nextRepairAt < 0) {
-            // chunks are still arriving, so wait || a round ran recently, so wait
             return;
         }
 
@@ -164,7 +163,7 @@ public final class ReceiverSession {
 
     private void handlePacket(SocketAddress source) throws IOException {
         Packets.Packet packet = Packets.decode(receiveBuffer);
-        if (packet == null) { // chunck level integrity check
+        if (packet == null) {
             corruptPackets++;
             // a wrong version, unknown type, truncated packet, or a data chunk whose CRC32 doesn't match its payload
             log("Discarded a corrupt or malformed packet (" + corruptPackets + " so far)");
@@ -186,8 +185,7 @@ public final class ReceiverSession {
         }
     }
 
-    // Adopt the first session we hear, follow the sender's address, and start over if the sender restarts
-    // The first packet of any type sets the session
+    // The first eligible packet sets the session, even if its announcement was missed.
     private void trackSession(UUID packetSession, SocketAddress source) throws IOException {
         if (sessionId == null) {
             sessionId = packetSession;
@@ -247,7 +245,6 @@ public final class ReceiverSession {
         requestMissingFileInfo();
     }
 
-    // runs every announcement (2s)
     private void requestMissingFileInfo() throws IOException {
         for (int fileId = 0; fileId < fileCount; fileId++) {
             if (!files.containsKey(fileId)) {
@@ -258,7 +255,6 @@ public final class ReceiverSession {
         }
     }
 
-    // The sender multicasts FileInfo whenever any receiver asks, so copies arrive repeatedly. Only the first one counts.
     private void handleFileInfo(Packets.FileInfo info) throws IOException {
         // The sender repeats FileInfo whenever any receiver asks, so ignore copies we already have
         if (files.containsKey(info.fileId())) {
@@ -324,7 +320,7 @@ public final class ReceiverSession {
             log(String.format("File #%d %s: all %d chunk(s) received (%d original, %d via repair)",
                     data.fileId(), file.info().name(), file.info().totalChunks(), file.originalCount(), file.repairedCount()));
         
-            finishFile(file); // file level validation        
+            finishFile(file);
         }
     }
     
@@ -342,7 +338,8 @@ public final class ReceiverSession {
             // Should not happen because every chunk was checked, but never keep a bad file
             checksumFailures++;
             log("Checksum failed for " + info.name() + ", discarding it and requesting every chunk again");
-            file.restart(); // file is emptied and every chunk counts as missing again, so the normal repair logic fetches the whole file again
+            // Reset the partial file so the next repair round requests every chunk.
+            file.restart();
             lastChunkAt = System.nanoTime();
             return;
         }

@@ -1,17 +1,34 @@
-# PA4 Multicast File Sharing
+# Reliable Multicast File Transfer
 
-Group 6
+A Java sender distributes files to multiple receivers over IPv4 UDP multicast. Receivers that miss chunks or join late request only the missing ranges. The sender merges overlapping requests and multicasts repairs so one retransmission can serve several receivers.
 
-Jeanette Hu
+McGill University · COMP 535 Computer Networks · Jeanette Hu and Stalbek Ulanbek uulu
 
-Stalbek Ulanbek uulu
+## Demo: Recover dropped chunks
 
-PA4 is a Java project for reliably distributing files to multiple receivers over IPv4 multicast.
+Build with `make`, then run the following in three separate terminals on the same Mac. Start the receivers before the sender. These commands use the loopback adapter, `lo0`. On another OS, substitute the name of a multicast-capable adapter and use the same adapter for all three processes.
+
+```sh
+java -cp build Receiver --interface lo0 --id 1 --drop 20
+java -cp build Receiver --interface lo0 --id 2
+java -cp build Sender --interface lo0 share/descr.txt share/illustration.jpeg
+```
+
+Receiver 1 logs which original chunks it drops, the ranges it requests, and which chunks it recovers. Receiver 2 receives the initial stream normally. Both verify the reconstructed files and print their SHA-256 hashes. Press Ctrl+C in the sender terminal when finished.
+
+## How it works
+
+1. The sender announces a session, sends each file's metadata, and streams the original chunks once.
+2. Each receiver writes chunks directly to their offsets in a partial file and records arrivals in a bitmap.
+3. After the first pass, receivers unicast requests for missing ranges. The sender merges overlapping ranges before multicasting the repairs.
+4. The receiver checks the reassembled file's CRC32 before moving it to the output directory.
+
+Stalbek's contributions include the Java multicast transport, shared packet codec, sender-side file metadata and checksums, initial multicast pass, and repair transmission. See the [design report](Report.md) for protocol tradeoffs and the original team test results.
 
 ## Prerequisites
 
-- **JDK 17** to build and run the Java sources. **Make** is optional (see Build).
-- **Git LFS** to download the CSV datasets in `share/`.
+- **JDK 17 or later**. **Make** is optional (see Build).
+- **Git LFS** is needed only for the large CSV datasets. The text and JPEG files are enough for the demo above.
 
 ## Project Structure
 
@@ -25,7 +42,7 @@ PA4 is a Java project for reliably distributing files to multiple receivers over
 
 ## Build
 
-From the repository root, compile with JDK 17.
+From the repository root, compile for Java 17.
 
 ```bash
 make
