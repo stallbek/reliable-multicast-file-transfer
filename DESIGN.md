@@ -1,4 +1,4 @@
-# Design Choices
+# Protocol Design
 
 ## One initial pass and on-demand retransmission
 
@@ -22,13 +22,13 @@ Computing the whole-file CRC32 means reading each source file once before sendin
  
 The receiver writes each chunk to `<name>.part` at its byte offset (sequence number times chunk size) as soon as it arrives, instead of buffering the file in memory. A bitmap with one bit per chunk records which chunks are on disk. Out-of-order chunks and retransmissions land directly in their final place, so the receiver needs no reordering buffer, and a duplicate is detected with a single bit test.
  
-Memory use is therefore set by the chunk count, not the file size. For our largest test file of 259 MB, or 252,840 chunks, the received and dropped bitmaps together take about 62 KiB per receiver, instead of 259 MB to buffer the file. The cost is one small disk write per chunk, which the operating system's page cache absorbs; receivers kept up with about 1,090 packets per second without loss.
- 
+Bitmap memory scales with chunk count, and the operating system can absorb small writes in its page cache. The receiver keeps no in-memory reordering buffer.
+
 ## Timing and shape of repair requests
  
 A receiver requests repairs only after the initial pass is complete and no new chunk has arrived for 300 ms. This way it never asks for chunks that are still on their way. After a request it waits at least one second, plus a random delay of up to 200 ms, before asking again. The pause avoids repeating a request while its retransmission is still arriving. The random delay keeps receivers that lost the same chunks from asking at the same moment: often one asks first and its multicast retransmission fills the others' gaps.
  
-Each request names a half-open range of missing chunks, so a gap costs one small packet whatever its length. A receiver that joined late recovered 61,760 missing chunks with a single request. To bound control traffic when losses are scattered, a receiver sends at most 64 ranges per file in one round and leaves the rest for the next round. Requests go to the sender by unicast, using the source address of the sender's packets, so they never reach the other receivers.
+Each request names a half-open range of missing chunks, so a gap costs one small packet whatever its length. To bound control traffic when losses are scattered, a receiver sends at most 64 ranges per file in one round and leaves the rest for the next round. Requests go to the sender by unicast, using the source address of the sender's packets, so they never reach the other receivers.
  
 ## Verifying and saving files
  
@@ -49,7 +49,3 @@ No component waits for a receiver. Stopping one therefore blocks neither the sen
 ## Receiver statistics
  
 Each log line carries a millisecond timestamp, so events can be compared across terminals. When it finishes, a receiver prints files and bytes saved, time since it joined, throughput in packets and KB per second, and chunks received in the initial pass and by repair. It also prints duplicate, dropped, corrupt and mismatched chunks, checksum failures, and the number of requests, repair ranges and rounds. A receiver cannot see when the sender's first packet left, so it measures time from when it joined. End-to-end latency runs from the sender's first packet until the last participating receiver verifies its final file.
- 
-## Testing
- 
-All five test scenarios passed on one Windows machine. A receiver that joined 6 s into the 259 MB transfer recovered the 8,369 chunks it missed with one request. With `--drop 20`, the three dropped chunks were requested about 330 ms after the initial pass and arrived about 30 ms later. The basic transfer also passed across a Windows PC and a MacBook on the same Wi-Fi. Our home router forwarded multicast between Wi-Fi clients but not between Ethernet and Wi-Fi. Over Wi-Fi, one metadata reply was genuinely lost; the receiver asked again at the next announcement and finished normally.
